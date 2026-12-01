@@ -22,6 +22,16 @@ jobs:
           cuda_arch: x64
       - name: Install Ninja
         run: choco install ninja -y
+      - name: Patch missing algorithm include for MSVC
+        shell: pwsh
+        run: |
+          Get-ChildItem llama\src,llama\common,llama\tools -Recurse -Include *.cpp | ForEach-Object {
+            $t = Get-Content $_.FullName -Raw
+            if ($t -match 'std::(all_of|any_of|none_of|find_if|sort|max_element|min_element)\b' -and $t -notmatch '#include <algorithm>') {
+              Set-Content $_.FullName ("#include <algorithm>`n" + $t) -NoNewline
+              Write-Host "patched $($_.FullName)"
+            }
+          }
       - name: Build
         shell: cmd
         working-directory: llama
