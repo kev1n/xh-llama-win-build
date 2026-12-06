@@ -1,3 +1,4 @@
+param([int]$Ub = 0)
 $ErrorActionPreference = 'Continue'
 $Root = 'C:\llm'
 Set-Location $Root
@@ -24,9 +25,12 @@ if (-not (Test-Path $Model)) { curl.exe -fL -C - -o $Model https://huggingface.c
 if (-not (Test-Path $Draft)) { curl.exe -fL -C - -o $Draft https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B-DSpark-GGUF/resolve/main/MiniCPM5-15B-A2.5B-DSpark.gguf }
 
 Log ""
-Log "== Phase 1: prompt reading speed (pp4096) by -ncmoe and -ub =="
 $best = @{ pp = 0; ncmoe = 24; ub = 512 }
-foreach ($nc in 28, 24) {
+if ($Ub -gt 0) { $best.ub = $Ub; $best.pp = 1; Log "Skipping phase 1, using -ub $Ub" }
+$benchSet = @(28, 24)
+if ($Ub -gt 0) { $benchSet = @() }
+else { Log "== Phase 1: prompt reading speed (pp4096) by -ncmoe and -ub ==" }
+foreach ($nc in $benchSet) {
   foreach ($ub in 512, 1024, 2048) {
     $json = & "$M\llama-bench.exe" -m $Model -ngl 99 -ncmoe $nc -fa on -t 8 -b 2048 -ub $ub -p 4096 -n 0 -r 2 -o json 2>$null
     $pp = $null
@@ -69,7 +73,6 @@ function Test-Server($name, $extra) {
   try {
     $null = Invoke-RestMethod -Uri $uri -Method Post -ContentType 'application/json' -Body $shortBody -TimeoutSec 600
     $s = (Invoke-RestMethod -Uri $uri -Method Post -ContentType 'application/json' -Body $shortBody -TimeoutSec 600).timings
-    $null = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/slots/0?action=erase" -Method Post -ErrorAction SilentlyContinue
     $g = (Invoke-RestMethod -Uri $uri -Method Post -ContentType 'application/json' -Body $ragBody -TimeoutSec 600).timings
     $acc = ''
     if ($s.draft_n) { $acc = "{0}%" -f [math]::Round(100 * $s.draft_n_accepted / $s.draft_n) }
