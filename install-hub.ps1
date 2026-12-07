@@ -32,14 +32,20 @@ if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
 Ok (git --version)
 
 Step 'Repository'
+$Source = $Repo
+if (Test-Path $Repo -PathType Leaf) {
+  $Source = Join-Path $Llm 'knowledge-hub.bundle'
+  New-Item -ItemType Directory -Force $Llm | Out-Null
+  Copy-Item $Repo $Source -Force
+  Ok "copied $Repo to $Source"
+}
 if (Test-Path "$Dir\.git") {
-  Native { git -C $Dir pull --ff-only }
+  Native { git -C $Dir pull --ff-only $Source HEAD }
   if ($LASTEXITCODE -ne 0) { Stop-Here "git pull failed in $Dir (local changes?). Fix it, then run this command again." }
   Ok "updated $Dir"
 } else {
-  Write-Host '    A GitHub sign-in window may open: sign in with the account that can see the repository.'
-  Native { git clone $Repo $Dir }
-  if ($LASTEXITCODE -ne 0) { Stop-Here 'git clone failed: check the sign-in and that this account can see the repository.' }
+  Native { git clone $Source $Dir }
+  if ($LASTEXITCODE -ne 0) { Stop-Here 'git clone failed: see the message above.' }
   Ok "cloned to $Dir"
 }
 
