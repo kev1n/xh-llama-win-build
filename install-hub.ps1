@@ -1,0 +1,109 @@
+param(
+  [Parameter(Mandatory = $true)][string]$Repo,
+  [string]$Dir = 'C:\llm\knowledge-hub',
+  [string]$DocumentsRoot
+)
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$Llm = 'C:\llm'
+$Build = 'b13032'
+$BinDir = Join-Path $Llm "bin-$($Build.TrimStart('b'))"
+$Model = Join-Path $Llm 'MiniCPM5-15B-A2.5B-Q4_K_M.gguf'
+
+function Step($t) { Write-Host ''; Write-Host "==> $t" -ForegroundColor Cyan }
+function Ok($t) { Write-Host "    $t" -ForegroundColor Green }
+function Stop-Here($t) { Write-Host ''; Write-Host $t -ForegroundColor Yellow; exit 1 }
+function RefreshPath { $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User') }
+function Native([scriptblock]$block) { $ErrorActionPreference = 'Continue'; & $block }
+function SetEnv($file, $key, $value) {
+  $lines = [System.Collections.Generic.List[string]](Get-Content $file)
+  $i = $lines.FindLastIndex([Predicate[string]] { param($l) $l -match "^\s*$key\s*=" })
+  if ($i -lt 0) { $i = $lines.FindIndex([Predicate[string]] { param($l) $l -match "^\s*#\s*$key\s*=" }) }
+  if ($i -ge 0) { $lines[$i] = "$key=$value" } else { $lines.Add("$key=$value") }
+  [System.IO.File]::WriteAllLines($file, $lines)
+}
+
+Step 'Git'
+if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
+  winget install --id Git.Git --exact --silent --accept-package-agreements --accept-source-agreements
+  RefreshPath
+  if (-not (Get-Command git -ErrorAction SilentlyContinue)) { Stop-Here 'Git did not install. Install Git for Windows by hand, then run this command again.' }
+}
+Ok (git --version)
+
+Step 'Repository'
+if (Test-Path "$Dir\.git") {
+  Native { git -C $Dir pull --ff-only }
+  if ($LASTEXITCODE -ne 0) { Stop-Here "git pull failed in $Dir (local changes?). Fix it, then run this command again." }
+  Ok "updated $Dir"
+} else {
+  Write-Host '    A GitHub sign-in window may open: sign in with the account that can see the repository.'
+  Native { git clone $Repo $Dir }
+  if ($LASTEXITCODE -ne 0) { Stop-Here 'git clone failed: check the sign-in and that this account can see the repository.' }
+  Ok "cloned to $Dir"
+}
+
+Step 'MiniCPM5 files'
+if (-not (Get-ChildItem $BinDir -Recurse -Filter llama-server.exe -ErrorAction SilentlyContinue)) {
+  New-Item -ItemType Directory -Force $Llm | Out-Null
+  curl.exe -fL -o "$Llm\llama-$Build.zip" "https://github.com/ggml-org/llama.cpp/releases/download/$Build/llama-$Build-bin-win-cuda-12.4-x64.zip"
+  curl.exe -fL -o "$Llm\cudart-$Build.zip" "https://github.com/ggml-org/llama.cpp/releases/download/$Build/cudart-llama-bin-win-cuda-12.4-x64.zip"
+  Expand-Archive "$Llm\llama-$Build.zip" -DestinationPath $BinDir -Force
+  Expand-Archive "$Llm\cudart-$Build.zip" -DestinationPath $BinDir -Force
+}
+$ServerDir = (Get-ChildItem $BinDir -Recurse -Filter llama-server.exe | Select-Object -First 1).DirectoryName
+if (-not (Test-Path $Model)) { curl.exe -fL -C - -o $Model https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B-GGUF/resolve/main/MiniCPM5-15B-A2.5B-Q4_K_M.gguf }
+if (-not (Test-Path $Model)) { Stop-Here 'The MiniCPM5 model download failed. Run this command again to resume it.' }
+Ok "llama.cpp $Build (CUDA) in $ServerDir"
+Ok "model $Model"
+
+Step 'Docker memory cap (16 GB machine)'
+$wsl = Join-Path $env:USERPROFILE '.wslconfig'
+if (Test-Path $wsl) { Ok "$wsl exists, left as it is" }
+else {
+  [System.IO.File]::WriteAllLines($wsl, @('[wsl2]', 'memory=2GB'))
+  Ok "wrote $wsl (memory=2GB) so Docker leaves RAM for the model"
+}
+
+Step 'Hub setup (the repository''s own setup.ps1)'
+$setupArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "$Dir\setup.ps1")
+if ($DocumentsRoot) { $setupArgs += @('-DocumentsRoot', $DocumentsRoot) }
+Native { & powershell @setupArgs }
+if ($LASTEXITCODE -ne 0) { Stop-Here 'The hub setup stopped (see the red message above). Fix that, then run this same command again: it skips what is done.' }
+RefreshPath
+$dockerOk = $false
+if (Get-Command docker -ErrorAction SilentlyContinue) {
+  Native { docker info --format '{{.ServerVersion}}' *> $null }
+  $dockerOk = ($LASTEXITCODE -eq 0)
+}
+if (-not $dockerOk) { Stop-Here 'Docker Desktop is installed but not running yet: RESTART the computer, open Docker Desktop once and accept its terms, then run this same command again.' }
+
+Step 'Switching the answer model to MiniCPM5 (tuned settings)'
+$envFile = Join-Path $Dir '.env'
+Copy-Item $envFile "$envFile.before-minicpm5-$(Get-Date -Format yyyyMMdd-HHmmss)"
+$settings = [ordered]@{
+  LLM_MODEL                   = 'MiniCPM5-15B-A2.5B'
+  LLAMA_SERVER_DIR            = $ServerDir
+  LLAMA_MODEL_PATH            = $Model
+  LLAMA_GPU_LAYERS            = '99'
+  LLAMA_CPU_MOE_LAYERS        = '24'
+  LLAMA_DEVICE                = ''
+  LLAMA_CACHE_TYPE            = 'q8_0'
+  LLAMA_UBATCH                = '2048'
+  LLAMA_THREADS               = '8'
+  LLAMA_CONTEXT               = '16384'
+  LLAMA_PARALLEL              = '1'
+  LLAMA_START_TIMEOUT_SECONDS = '300'
+  LLM_TIMEOUT_SECONDS         = '180'
+  RAG_EMBED_DEVICE            = 'cpu'
+  RAG_RERANKER                = ''
+}
+foreach ($k in $settings.Keys) { SetEnv $envFile $k $settings[$k] }
+Ok 'written to .env (old copy kept beside it)'
+
+Step 'Starting the Knowledge Hub'
+Get-Process llama-server -ErrorAction SilentlyContinue | Stop-Process -Force
+Start-Process -FilePath "$Dir\.venv\Scripts\pythonw.exe" -ArgumentList "`"$Dir\launcher\hub_launcher.py`"" -WorkingDirectory $Dir
+Ok 'The launcher window opens, starts everything and then opens http://localhost:3000'
+Ok 'From now on use the Knowledge Hub icon on the desktop.'
+Ok 'After a git pull, run this same command again (not setup.cmd alone): it re-applies the MiniCPM5 settings.'

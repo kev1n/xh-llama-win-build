@@ -1,6 +1,8 @@
 name: build-xh-llama-windows-cuda
 on:
   push:
+    paths:
+      - '.github/workflows/**'
   workflow_dispatch:
 permissions:
   contents: write
