@@ -1,7 +1,8 @@
 param(
   [Parameter(Mandatory = $true)][string]$Repo,
   [string]$Dir = 'C:\llm\knowledge-hub',
-  [string]$DocumentsRoot
+  [string]$DocumentsRoot,
+  [string]$Reranker = 'cross-encoder/ettin-reranker-68m-v1'
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -39,6 +40,7 @@ if (Test-Path $Repo -PathType Leaf) {
   if ((Resolve-Path $Repo).Path -ne $Source) { Copy-Item $Repo $Source -Force; Ok "copied $Repo to $Source" }
 }
 if (Test-Path "$Dir\.git") {
+  Native { git -C $Dir checkout -- rag_core/src/rag_core/reranker.py }
   Native { git -C $Dir pull --ff-only $Source HEAD }
   if ($LASTEXITCODE -ne 0) { Stop-Here "git pull failed in $Dir (local changes?). Fix it, then run this command again." }
   Ok "updated $Dir"
@@ -101,10 +103,32 @@ $settings = [ordered]@{
   LLAMA_START_TIMEOUT_SECONDS = '300'
   LLM_TIMEOUT_SECONDS         = '180'
   RAG_EMBED_DEVICE            = 'cpu'
-  RAG_RERANKER                = ''
+  RAG_RERANKER                = $Reranker
+  RAG_RERANK_DEVICE           = 'cpu'
 }
 foreach ($k in $settings.Keys) { SetEnv $envFile $k $settings[$k] }
 Ok 'written to .env (old copy kept beside it)'
+
+Step 'Re-ranking model'
+if ($Reranker) {
+  $rr = Join-Path $Dir 'rag_core\src\rag_core\reranker.py'
+  $code = [System.IO.File]::ReadAllText($rr)
+  if ($code -notmatch 'RAG_RERANK_DEVICE') {
+    $code = $code.Replace('        return CrossEncoderReranker(model_id)', '        import os' + "`n" + '        return CrossEncoderReranker(model_id, device=(os.environ.get("RAG_RERANK_DEVICE") or "").strip() or None)')
+    [System.IO.File]::WriteAllText($rr, $code)
+  }
+  if ([System.IO.File]::ReadAllText($rr) -notmatch 'RAG_RERANK_DEVICE') { Stop-Here 'Could not add the CPU setting to reranker.py (the file changed upstream). Tell Claude.' }
+  Ok 'reranker.py: RAG_RERANK_DEVICE=cpu keeps it off the full GPU'
+  $py = Join-Path $Dir '.venv\Scripts\python.exe'
+  Native { & $py -c "import sys; from huggingface_hub import snapshot_download; snapshot_download(sys.argv[1])" $Reranker }
+  if ($LASTEXITCODE -ne 0) { Stop-Here "Downloading $Reranker failed. Run this command again." }
+  Push-Location $Dir
+  $env:RAG_RERANK_DEVICE = 'cpu'
+  $check = Native { & $py -c "import sys, time; from rag_core.reranker import CrossEncoderReranker as R; r = R(sys.argv[1], device='cpu'); t = time.time(); r.score('how fast must tickets be triaged', ['Tickets must be triaged within two business hours and assigned an owner. ' * 20] * 30); print(round(time.time() - t, 2))" $Reranker 2>$null }
+  Pop-Location
+  if ($LASTEXITCODE -eq 0) { Ok "$Reranker loads on the CPU; 30 passages scored in $(@($check)[-1]) s" }
+  else { Stop-Here "$Reranker downloaded but does not load. Tell Claude." }
+} else { Ok 'off' }
 
 Step 'Starting the Knowledge Hub'
 Get-Process llama-server -ErrorAction SilentlyContinue | Stop-Process -Force
