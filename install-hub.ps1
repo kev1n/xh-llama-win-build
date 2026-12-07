@@ -75,8 +75,14 @@ else {
 Step 'Hub setup (the repository''s own setup.ps1)'
 $setupArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "$Dir\setup.ps1")
 if ($DocumentsRoot) { $setupArgs += @('-DocumentsRoot', $DocumentsRoot) }
+$qwen = Join-Path $Dir 'models\Qwen3-4B-Instruct-2507-Q4_K_M.gguf'
+Remove-Item "$qwen.part" -Force -ErrorAction SilentlyContinue
+$placeholder = -not (Test-Path $qwen)
+if ($placeholder) { New-Item -ItemType Directory -Force (Split-Path $qwen) | Out-Null; New-Item -ItemType File $qwen | Out-Null }
 Native { & powershell @setupArgs }
-if ($LASTEXITCODE -ne 0) { Stop-Here 'The hub setup stopped (see the red message above). Fix that, then run this same command again: it skips what is done.' }
+$setupExit = $LASTEXITCODE
+if ($placeholder -and (Get-Item $qwen).Length -eq 0) { Remove-Item $qwen -Force }
+if ($setupExit -ne 0) { Stop-Here 'The hub setup stopped (see the red message above). Fix that, then run this same command again: it skips what is done.' }
 RefreshPath
 $dockerOk = $false
 if (Get-Command docker -ErrorAction SilentlyContinue) {
