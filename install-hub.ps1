@@ -36,8 +36,7 @@ $Source = $Repo
 if (Test-Path $Repo -PathType Leaf) {
   $Source = Join-Path $Llm 'knowledge-hub.bundle'
   New-Item -ItemType Directory -Force $Llm | Out-Null
-  Copy-Item $Repo $Source -Force
-  Ok "copied $Repo to $Source"
+  if ((Resolve-Path $Repo).Path -ne $Source) { Copy-Item $Repo $Source -Force; Ok "copied $Repo to $Source" }
 }
 if (Test-Path "$Dir\.git") {
   Native { git -C $Dir pull --ff-only $Source HEAD }
