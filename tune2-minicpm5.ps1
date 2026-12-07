@@ -115,6 +115,17 @@ foreach ($nc in ([int]$bestN)..28) {
 }
 
 Log ""
+Log "== E: DSpark draft with sysmem fallback off =="
+$Draft = Join-Path $Root 'MiniCPM5-15B-A2.5B-DSpark.gguf'
+$dsBase = @('-t', $bestT, '-b', $bestA.ub, '-ub', $bestA.ub)
+if ($bestA.mmp -eq '0') { $dsBase += '--no-mmap' }
+foreach ($nc in 26, 28) {
+  foreach ($n in 3, 4) {
+    $null = Test-Server "dspark n$n ncmoe $nc" ($common + $dsBase + @('-ncmoe', "$nc", '-md', $Draft, '--spec-type', 'draft-dspark', '--spec-draft-p-min', '0', '-ngld', '99', '--spec-draft-n-max', "$n"))
+  }
+}
+
+Log ""
 if ($final) {
   Log "Server command:"
   Log ("& `"$M\llama-server.exe`" " + (($common + $final + @('--port', '8080')) -join ' '))
