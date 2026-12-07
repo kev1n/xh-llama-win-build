@@ -13,16 +13,22 @@ Get-Process llama-server -ErrorAction SilentlyContinue | Stop-Process -Force
 function RagSec($pp, $tg) { if ($pp -gt 0 -and $tg -gt 0) { return [math]::Round(2446 / $pp + 300 / $tg, 2) } return 9999 }
 
 function Bench($name, $extra, [int]$p = 4096) {
-  $base = @('-m', $Model, '-ngl', '99', '-fa', 'on', '-ctk', 'q8_0', '-ctv', 'q8_0', '-r', '2', '-o', 'json', '-p', "$p", '-n', '128')
-  $json = & "$M\llama-bench.exe" @($base + $extra) 2>$null
+  $base = @('-m', $Model, '-ngl', '99', '-fa', 'on', '-r', '2', '-o', 'json', '-p', "$p", '-n', '128')
+  $errFile = Join-Path $Root 'tune2-bench-err.log'
+  $jsonFile = Join-Path $Root 'tune2-bench.json'
+  $proc = Start-Process -FilePath "$M\llama-bench.exe" -ArgumentList ($base + $extra) -RedirectStandardOutput $jsonFile -RedirectStandardError $errFile -WindowStyle Hidden -PassThru -Wait
   $rows = @()
-  try { $rows = ($json -join "`n") | ConvertFrom-Json } catch {}
+  try { $rows = (Get-Content $jsonFile -Raw) | ConvertFrom-Json } catch {}
   $pp = 0; $tg = 0
   foreach ($r in $rows) {
-    if ($r.n_prompt -gt 0 -and $r.n_gen -eq 0) { $pp = [math]::Round($r.avg_ts, 1) }
-    if ($r.n_gen -gt 0 -and $r.n_prompt -eq 0) { $tg = [math]::Round($r.avg_ts, 1) }
+    if ([int]$r.n_prompt -gt 0 -and [int]$r.n_gen -eq 0) { $pp = [math]::Round([double]$r.avg_ts, 1) }
+    if ([int]$r.n_gen -gt 0 -and [int]$r.n_prompt -eq 0) { $tg = [math]::Round([double]$r.avg_ts, 1) }
   }
-  if ($tg -eq 0) { Log ("{0,-30} FAILED (probably out of VRAM or RAM)" -f $name); return $null }
+  if ($tg -eq 0) {
+    $tail = (Get-Content $errFile -Tail 2 -ErrorAction SilentlyContinue) -join ' | '
+    Log ("{0,-30} FAILED (exit {1}): {2}" -f $name, $proc.ExitCode, $tail)
+    return $null
+  }
   $t = RagSec $pp $tg
   if ($p -gt 0) { Log ("{0,-30} pp4096 {1,7}  tg128 {2,5}  rag-total {3,6}s" -f $name, $pp, $tg, $t) } else { Log ("{0,-30} tg128 {1,5}" -f $name, $tg) }
   return @{ pp = $pp; tg = $tg; t = $t }
