@@ -38,23 +38,23 @@ Log ""
 Log "== A: batch size and pinned memory (ncmoe 24, 8 threads) =="
 $bestA = $null
 $variants = @(
-  @{ name = 'ub2048 mmap'; ub = '2048'; mmp = '1' },
-  @{ name = 'ub2048 no-mmap'; ub = '2048'; mmp = '0' },
-  @{ name = 'ub4096 mmap'; ub = '4096'; mmp = '1' },
-  @{ name = 'ub4096 no-mmap'; ub = '4096'; mmp = '0' }
+  @{ name = 'ub2048 mmap'; ub = '2048'; mmp = 'mmap' },
+  @{ name = 'ub2048 no-mmap'; ub = '2048'; mmp = 'none' },
+  @{ name = 'ub4096 mmap'; ub = '4096'; mmp = 'mmap' },
+  @{ name = 'ub4096 no-mmap'; ub = '4096'; mmp = 'none' }
 )
 foreach ($v in $variants) {
-  $r = Bench $v.name @('-ncmoe', '24', '-t', '8', '-b', $v.ub, '-ub', $v.ub, '-mmp', $v.mmp)
+  $r = Bench $v.name @('-ncmoe', '24', '-t', '8', '-b', $v.ub, '-ub', $v.ub, '-lm', $v.mmp)
   if ($r -and (-not $bestA -or $r.t -lt $bestA.t)) { $bestA = @{ t = $r.t; ub = $v.ub; mmp = $v.mmp; name = $v.name } }
 }
-if (-not $bestA) { $bestA = @{ ub = '2048'; mmp = '1'; name = 'ub2048 mmap' } }
+if (-not $bestA) { $bestA = @{ ub = '2048'; mmp = 'mmap'; name = 'ub2048 mmap' } }
 Log "Chosen: $($bestA.name)"
 
 Log ""
 Log "== B: CPU threads (writing speed only) =="
 $bestT = '8'; $bestTg = 0
 foreach ($t in 6, 8, 10, 12, 16, 20) {
-  $r = Bench "threads $t" @('-ncmoe', '24', '-t', "$t", '-b', $bestA.ub, '-ub', $bestA.ub, '-mmp', $bestA.mmp) 0
+  $r = Bench "threads $t" @('-ncmoe', '24', '-t', "$t", '-b', $bestA.ub, '-ub', $bestA.ub, '-lm', $bestA.mmp) 0
   if ($r -and $r.tg -gt $bestTg) { $bestTg = $r.tg; $bestT = "$t" }
 }
 Log "Chosen: $bestT threads"
@@ -63,7 +63,7 @@ Log ""
 Log "== C: experts kept in RAM (-ncmoe, lower = more on GPU) =="
 $bestN = '24'; $bestNt = 9999
 foreach ($nc in 26, 24, 22, 20, 18) {
-  $r = Bench "ncmoe $nc" @('-ncmoe', "$nc", '-t', $bestT, '-b', $bestA.ub, '-ub', $bestA.ub, '-mmp', $bestA.mmp)
+  $r = Bench "ncmoe $nc" @('-ncmoe', "$nc", '-t', $bestT, '-b', $bestA.ub, '-ub', $bestA.ub, '-lm', $bestA.mmp)
   if (-not $r) { break }
   if ($r.t -lt $bestNt) { $bestNt = $r.t; $bestN = "$nc" }
 }
@@ -116,7 +116,7 @@ $final = $null
 foreach ($nc in ([int]$bestN)..28) {
   if ($nc % 2 -ne [int]$bestN % 2) { continue }
   $tuned = @('-ncmoe', "$nc", '-t', $bestT, '-b', $bestA.ub, '-ub', $bestA.ub)
-  if ($bestA.mmp -eq '0') { $tuned += '--no-mmap' }
+  $tuned += @('-lm', $bestA.mmp)
   if (Test-Server "tuned ncmoe $nc" ($common + $tuned)) { $final = $tuned; break }
 }
 
@@ -124,7 +124,7 @@ Log ""
 Log "== E: DSpark draft with sysmem fallback off =="
 $Draft = Join-Path $Root 'MiniCPM5-15B-A2.5B-DSpark.gguf'
 $dsBase = @('-t', $bestT, '-b', $bestA.ub, '-ub', $bestA.ub)
-if ($bestA.mmp -eq '0') { $dsBase += '--no-mmap' }
+$dsBase += @('-lm', $bestA.mmp)
 foreach ($nc in 26, 28) {
   foreach ($n in 3, 4) {
     $null = Test-Server "dspark n$n ncmoe $nc" ($common + $dsBase + @('-ncmoe', "$nc", '-md', $Draft, '--spec-type', 'draft-dspark', '--spec-draft-p-min', '0', '-ngld', '99', '--spec-draft-n-max', "$n"))
