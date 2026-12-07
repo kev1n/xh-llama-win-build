@@ -75,6 +75,19 @@ else {
 Step 'Hub setup (the repository''s own setup.ps1)'
 $setupArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "$Dir\setup.ps1")
 if ($DocumentsRoot) { $setupArgs += @('-DocumentsRoot', $DocumentsRoot) }
+$venvPy = Join-Path $Dir '.venv\Scripts\python.exe'
+$sysPy = @('py', 'python') | Where-Object { Get-Command $_ -ErrorAction SilentlyContinue } | Select-Object -First 1
+if ($sysPy) {
+  if (-not (Test-Path $venvPy)) { Push-Location $Dir; Native { & $sysPy -m venv .venv }; Pop-Location }
+  if (Test-Path $venvPy) {
+    Native { & $venvPy -c "import torch" 2>$null }
+    if ($LASTEXITCODE -ne 0) {
+      Ok 'installing the CPU build of torch (search and re-ranking run on the processor; the GPU is for the answer model)'
+      Native { & $venvPy -m pip install --disable-pip-version-check torch --index-url https://download.pytorch.org/whl/cpu }
+      if ($LASTEXITCODE -ne 0) { Stop-Here 'Installing torch failed. Run this command again.' }
+    }
+  }
+}
 $qwen = Join-Path $Dir 'models\Qwen3-4B-Instruct-2507-Q4_K_M.gguf'
 Remove-Item "$qwen.part" -Force -ErrorAction SilentlyContinue
 $placeholder = -not (Test-Path $qwen)
